@@ -161,7 +161,13 @@ func NewStdio(w io.Writer, opts StdioOpts) (*Stdio, error) {
 	case ForceLight:
 		theme, err = opts.LightTheme(rd)
 	default:
-		if rd.HasDarkBackground() {
+		// Try OS-level dark mode detection first (works reliably on macOS even in tmux/screen).
+		// Fall back to terminal background detection if OS detection is unavailable.
+		isDark := rd.HasDarkBackground()
+		if dark, ok := hasDarkModeOS(); ok {
+			isDark = dark
+		}
+		if isDark {
 			theme, err = opts.DarkTheme(rd)
 		} else {
 			theme, err = opts.LightTheme(rd)
