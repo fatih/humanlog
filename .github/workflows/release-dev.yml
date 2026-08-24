@@ -1,0 +1,147 @@
+name: Create a dev release
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - master
+
+permissions:
+  contents: write
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        targets:
+        - name: linux-amd64
+          runner: ubuntu-latest
+          goos: linux
+          goarch: amd64
+          gobin: /usr/local/bin/
+          # preinstall: sudo apt install -y gcc libgtk-3-dev libayatana-appindicator3-dev
+        - name: linux-arm64
+          runner: ubuntu-latest
+          goos: linux
+          goarch: arm64
+          gobin: /usr/local/bin/
+          goenvs: CC=aarch64-linux-gnu-gcc CXX=x86_64-linux-gnu-g++
+          preinstall: sudo apt-get update && sudo apt install -y gcc-aarch64-linux-gnu g++-aarch64-linux-gnu # gcc libgtk-3-dev libayatana-appindicator3-dev libc6-dev-i386
+        - name: darwin-amd64
+          runner: macos-latest
+          goos: darwin
+          goarch: amd64
+          gobin: /usr/local/bin/
+        - name: darwin-arm64
+          runner: macos-latest
+          goos: darwin
+          goarch: arm64
+          gobin: /usr/local/bin/
+        - name: windows-amd64
+          runner: windows-latest
+          goos: windows
+          goarch: amd64
+          gobin: C:\Users\runneradmin\go\bin
+    name: ${{ matrix.targets.name }}
+    runs-on: ${{ matrix.targets.runner }}
+    env:
+      GOEXPERIMENT: jsonv2
+      CGO_ENABLED: 1
+      GOBIN: ${{ matrix.targets.gobin }}
+      HUMANLOG_DEBUG: true
+    steps:
+      - name: Set up Go 1
+        uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache: true
+      - uses: actions/checkout@v3
+        with:
+          fetch-depth: 0
+      - if: ${{ matrix.targets.preinstall != '' }}
+        run: ${{ matrix.targets.preinstall }}
+      - run: |
+          echo "${HOME}/.humanlog/bin" >> $GITHUB_PATH
+          if [ "${RUNNER_OS}" = "Windows" ]; then
+            echo "${LOCALAPPDATA}\\humanlog\\bin" >> $GITHUB_PATH
+          fi
+      - run: curl https://humanlog.io/install_apictl.sh | bash
+      - run: git config --global --add safe.directory '*'
+      - run: go install github.com/goware/modvendor@latest
+      - run: go mod tidy
+      - run: go mod vendor
+      - run: modvendor -copy="**/*.a **/*.h" -v
+      - run: mkdir -p dist/${{ matrix.targets.goos }}-${{ matrix.targets.goarch }}
+      - run: ${{ matrix.targets.goenvs }} ./script/build.sh
+        env:
+          GOOS: ${{ matrix.targets.goos }}
+          GOARCH: ${{ matrix.targets.goarch }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: humanlog-bins-${{ matrix.targets.goos }}-${{ matrix.targets.goarch }}
+          path: dist/*
+
+  publish:
+    name: "publish"
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v3
+        with:
+          fetch-depth: 0
+      - run: |
+          # Linux/macOS install
+          echo "${HOME}/.humanlog/bin" >> $GITHUB_PATH
+
+          # Windows install lives under LOCALAPPDATA
+          if [ "${RUNNER_OS}" = "Windows" ]; then
+            echo "${LOCALAPPDATA}\\humanlog\\bin" >> $GITHUB_PATH
+          fi
+      - run: curl https://humanlog.io/install_apictl.sh | bash
+      - uses: actions/upload-artifact/merge@v4
+        with:
+          name: humanlog-bins
+          pattern: humanlog-bins-*
+          separate-directories: true
+          delete-merged: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: humanlog-bins
+      - run: ./script/publish.sh
+        env:
+          CHANNEL: "dev"
+          API_URL: "https://api.humanlog.dev"
+          HMAC_KEY_ID: ${{ secrets.DEV_HMAC_KEY_ID }}
+          HMAC_PRIVATE_KEY: ${{ secrets.DEV_HMAC_PRIVATE_KEY }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.S3_BINARIES_BUCKET_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.S3_BINARIES_BUCKET_ACCESS_KEY }}
+
+  verify:
+    strategy:
+      matrix:
+        targets:
+        - name: linux-amd64
+          runner: ubuntu-latest
+        - name: darwin-amd64
+          runner: macos-latest
+        - name: windows-amd64
+          runner: windows-latest
+    name: ${{ matrix.targets.name }}
+    needs: publish
+    runs-on: ${{ matrix.targets.runner }}
+    env:
+      HUMANLOG_DEBUG: true
+      HUMANLOG_CHANNEL: dev
+    steps:
+      - run: |
+          echo "${HOME}/.humanlog/bin" >> $GITHUB_PATH
+          if [ "${RUNNER_OS}" = "Windows" ]; then
+            echo "${LOCALAPPDATA}\\humanlog\\bin" >> $GITHUB_PATH
+          fi
+      - run: curl -sSL "https://humanlog.dev/install.sh" | bash
+      - run: humanlog version
+
